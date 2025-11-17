@@ -1,0 +1,359 @@
+import sys
+import pandas as pd
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QTableView, QHeaderView, QPushButton, 
+    QMessageBox, QAbstractItemView, QTextEdit, QShortcut
+)
+from PyQt5.QtCore import Qt, QAbstractTableModel, QVariant, QModelIndex, QUrl
+from PyQt5.QtGui import QFont, QDesktopServices, QKeySequence
+
+# --- Konfigurasi File ---
+EXCEL_FILE = 'laporan.xlsx' 
+FONT_SIZE_SMALL = 8 
+
+# Kolom yang akan ditampilkan di panel kiri (Summary)
+SUMMARY_COLUMNS = ['NO', 'NAMA_REPORT', 'LOKASI', 'SCRIPT'] 
+SEARCH_COLUMNS = ['NO', 'NAMA_REPORT', 'LOKASI'] # Kolom yang digunakan untuk pencarian
+
+# --- Model Data untuk QTableView ---
+class PandasModel(QAbstractTableModel):
+    """Kelas model untuk menampilkan DataFrame Pandas di QTableView."""
+    def __init__(self, data):
+        QAbstractTableModel.__init__(self)
+        self._data = data
+
+    def rowCount(self, parent=None):
+        return self._data.shape[0]
+
+    def columnCount(self, parent=None):
+        return self._data.shape[1]
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return QVariant()
+            
+        col_name = self._data.columns[index.column()]
+        value = self._data.iloc[index.row(), index.column()]
+
+        if role == Qt.DisplayRole:
+            if pd.isna(value):
+                return ""
+            return str(value)
+            
+        if role == Qt.TextAlignmentRole:
+            if col_name in ['NO']:
+                return int(Qt.AlignCenter | Qt.AlignVCenter)
+            return int(Qt.AlignLeft | Qt.AlignVCenter)
+            
+        return QVariant()
+
+    def headerData(self, col, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self._data.columns[col]
+        return QVariant()
+        
+    def get_data(self):
+        """Mengembalikan DataFrame yang mendasari model."""
+        return self._data
+
+# --- Fungsi Pemuatan Data dari Excel ---
+
+def load_data_from_excel():
+    """Memuat data dari file Excel ke DataFrame."""
+    try:
+        df = pd.read_excel(EXCEL_FILE)
+        
+        # Bersihkan nama kolom
+        df.columns = df.columns.str.strip().str.replace(' ', '_').str.replace('[^A-Za-z0-9_]+', '', regex=True)
+        
+        if 'NO' in df.columns:
+             df['NO'] = pd.to_numeric(df['NO'], errors='coerce').fillna(0).astype(int)
+             df = df.sort_values(by='NO').reset_index(drop=True)
+        
+        print(f"Data berhasil dimuat dari file Excel '{EXCEL_FILE}'.")
+        return df, df.columns.tolist()
+    except FileNotFoundError:
+        print(f"Error: File Excel '{EXCEL_FILE}' tidak ditemukan.")
+        QMessageBox.critical(None, "Error Pemuatan Data", f"File '{EXCEL_FILE}' tidak ditemukan.")
+        return pd.DataFrame(), []
+    except Exception as e:
+        print(f"Error saat memuat data dari Excel: {e}")
+        QMessageBox.critical(None, "Error Pemuatan Data", f"Gagal memuat data dari Excel: {e}")
+        return pd.DataFrame(), []
+
+# --- Aplikasi Utama PyQt ---
+class ReportSearchApp(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Report Pagi by KZ01")
+        self.setGeometry(20, 50, 1100, 650)
+        
+        self.report_df = pd.DataFrame() 
+        self.summary_df = pd.DataFrame() 
+        self.column_names = []
+        
+        self.script_text_edit = None
+        self.copy_button = None # Diubah dari link_button menjadi copy_button
+
+        self._load_data()
+        self._init_ui()
+
+    def _load_data(self):
+        """Logika utama untuk memuat data dari Excel."""
+        self.report_df, self.column_names = load_data_from_excel()
+        
+        if self.report_df.empty:
+              self.summary_df = pd.DataFrame(columns=SUMMARY_COLUMNS)
+        else:
+              valid_summary_cols = [col for col in SUMMARY_COLUMNS if col in self.report_df.columns]
+              self.summary_df = self.report_df[valid_summary_cols]
+    
+    def _init_ui(self):
+        """Menginisialisasi semua komponen antarmuka pengguna."""
+        
+        self.main_widget = self.create_search_detail_widget()
+        self.setCentralWidget(self.main_widget)
+
+        self.show_all_data()
+        self.clear_details()
+
+    def create_search_detail_widget(self):
+        """Membuat widget untuk Panel Pencarian dan Detail."""
+        container_widget = QWidget()
+        main_h_layout = QHBoxLayout(container_widget)
+
+        # -------------------------
+        # LEFT PANEL (Pencarian & Ringkasan)
+        # -------------------------
+        left_panel = QWidget()
+        left_layout = QVBoxLayout(left_panel)
+        left_panel.setMinimumWidth(500)
+        
+        app_title = QLabel("Aplikasi Data Report")
+        app_title.setFont(QFont("Arial", 12, QFont.Bold))
+        app_title.setAlignment(Qt.AlignLeft)
+        left_layout.addWidget(app_title)
+
+        # Tab Header
+        tab_header = QWidget()
+        tab_layout = QHBoxLayout(tab_header)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(0)
+        tab_detail = QLabel("Detail Report")
+        tab_detail.setStyleSheet("QLabel { padding: 8px 15px; border: 1px solid #ccc; border-bottom: none; background-color: #fff; border-top-left-radius: 6px; border-top-right-radius: 6px; font-weight: bold; }")
+        tab_layout.addWidget(tab_detail, 0)
+        tab_layout.addStretch(1)
+        left_layout.addWidget(tab_header)
+        
+        search_control_layout = QHBoxLayout()
+        search_control_layout.setContentsMargins(0, 5, 0, 5)
+        search_control_layout.setSpacing(10)
+
+        self.search_input = QLineEdit()
+        # Perbarui placeholder, hapus referensi SCRIPT
+        self.search_input.setPlaceholderText("Cari (NO, Report, Lokasi)...") 
+        self.search_input.setFont(QFont("Arial", 10))
+        self.search_input.returnPressed.connect(self.search_data) 
+        search_control_layout.addWidget(self.search_input, 1)
+
+        search_button = QPushButton("Cari")
+        search_button.setFont(QFont("Arial", 10, QFont.Bold))
+        search_button.setStyleSheet("QPushButton { background-color: #4CAF50; color: white; border-radius: 5px; padding: 5px; }")
+        search_button.clicked.connect(self.search_data)
+        search_control_layout.addWidget(search_button)
+            
+        show_all_button = QPushButton("Tampilkan Semua")
+        show_all_button.setFont(QFont("Arial", 10))
+        show_all_button.setStyleSheet("QPushButton { background-color: #2196F3; color: white; border-radius: 5px; padding: 5px; }")
+        show_all_button.clicked.connect(self.show_all_data)
+        search_control_layout.addWidget(show_all_button)
+
+        left_layout.addLayout(search_control_layout)
+
+        # QTableView (Font Minimalis)
+        self.table_view = QTableView()
+        self.table_view.setFont(QFont("Arial", FONT_SIZE_SMALL)) 
+        self.table_view.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table_view.setAlternatingRowColors(True)
+        self.table_view.setStyleSheet("QTableView { gridline-color: #e0e0e0; selection-background-color: #d6eaff }")
+        
+        self.table_view.setSelectionBehavior(QTableView.SelectRows)
+        self.table_view.setEditTriggers(QTableView.NoEditTriggers)
+        self.table_view.clicked.connect(self.display_details)
+        left_layout.addWidget(self.table_view)
+
+        # -------------------------
+        # RIGHT PANEL (Detail SCRIPT Penuh)
+        # -------------------------
+        right_panel = QWidget()
+        right_v_layout = QVBoxLayout(right_panel)
+        right_panel.setMinimumWidth(500)
+        
+        detail_title = QLabel("Detail SCRIPT Penuh") 
+        detail_title.setFont(QFont("Arial", 10, QFont.Bold))
+        detail_title.setAlignment(Qt.AlignCenter)
+        detail_title.setStyleSheet("QLabel { background-color: #E0E0E0; padding: 10px; border-radius: 5px; }")
+        right_v_layout.addWidget(detail_title)
+
+        # Area SCRIPT (QTextEdit besar) - Dibuat dapat diedit (TIDAK ReadOnly)
+        self.script_text_edit = QTextEdit()
+        self.script_text_edit.setReadOnly(False) # Diubah menjadi False
+        self.script_text_edit.setFont(QFont("Courier New", 9)) 
+        self.script_text_edit.setLineWrapMode(QTextEdit.NoWrap) 
+
+        right_v_layout.addWidget(self.script_text_edit)
+
+        # Tombol Salin SCRIPT
+        self.copy_button = QPushButton("Salin Script") 
+        self.copy_button.setFont(QFont("Arial", 10, QFont.Bold))
+        self.copy_button.setStyleSheet("QPushButton { background-color: #FF8C00; color: white; border-radius: 5px; padding: 8px; }")
+        self.copy_button.clicked.connect(self.copy_script_text) # Fungsi diubah
+        self.copy_button.setDisabled(True)
+        right_v_layout.addWidget(self.copy_button)
+
+        main_h_layout.addWidget(left_panel, 0)  
+        main_h_layout.addWidget(right_panel, 5)
+
+        return container_widget
+
+    def copy_script_text(self):
+        """Menyalin seluruh isi QTextEdit ke clipboard."""
+        if self.script_text_edit:
+            text_to_copy = self.script_text_edit.toPlainText()
+            if text_to_copy:
+                clipboard = QApplication.clipboard()
+                clipboard.setText(text_to_copy)
+                QMessageBox.information(self, "Berhasil", "SCRIPT berhasil disalin ke clipboard!")
+            else:
+                QMessageBox.warning(self, "Peringatan", "Tidak ada teks untuk disalin.")
+
+    def clear_details(self):
+        """Mengosongkan panel detail script dan menonaktifkan tombol salin."""
+        
+        if self.script_text_edit:
+            self.script_text_edit.setText("Klik baris data di samping kiri untuk melihat detail SCRIPT.")
+            self.script_text_edit.setStyleSheet("color: gray; font-style: italic; background-color: white; border: 1px solid #ccc;")
+
+        if self.copy_button:
+            self.copy_button.setDisabled(True)
+
+    def show_data_in_table(self, df):
+        """Mengatur model Pandas ke QTableView dan menyembunyikan kolom 'SCRIPT'."""
+        model = PandasModel(df)
+        self.table_view.setModel(model)
+        self.table_view.resizeColumnsToContents()
+        self.table_view.horizontalHeader().setStretchLastSection(True)
+
+        # Sembunyikan kolom 'SCRIPT' di tabel ringkasan
+        try:
+            script_index = df.columns.get_loc('SCRIPT')
+            self.table_view.setColumnHidden(script_index, True)
+        except KeyError:
+            pass 
+
+    def search_data(self):
+        """Melakukan pencarian berdasarkan NO, NAMA_REPORT, dan LOKASI."""
+        search_text = self.search_input.text().strip()
+        
+        if not search_text:
+            self.show_all_data()
+            return
+
+        current_df = self.summary_df.copy()
+
+        if current_df.empty:
+            QMessageBox.warning(self, "Peringatan", "Data report kosong.")
+            return
+
+        try:
+            # Menggabungkan mask pencarian hanya untuk kolom yang ditentukan
+            combined_mask = pd.Series([False] * len(current_df), index=current_df.index)
+
+            for col in SEARCH_COLUMNS:
+                if col in current_df.columns:
+                    # Khusus NO, cari kecocokan persis jika stringnya terlihat seperti angka
+                    if col == 'NO' and search_text.isdigit():
+                        mask = current_df[col].astype(str) == search_text
+                    else:
+                        mask = current_df[col].astype(str).str.contains(search_text, case=False, na=False)
+                    combined_mask = combined_mask | mask
+            
+            filtered_df = current_df[combined_mask].copy()
+            
+            if not filtered_df.empty:
+                self.show_data_in_table(filtered_df)
+            else:
+                QMessageBox.information(self, "Hasil Pencarian", f"Tidak ada hasil ditemukan untuk '{search_text}'.")
+                empty_df = pd.DataFrame(columns=SUMMARY_COLUMNS)
+                self.show_data_in_table(empty_df)
+
+            self.clear_details()
+
+        except Exception as e:
+            QMessageBox.critical(self, "Error Pencarian", f"Terjadi kesalahan: {e}")
+
+    def show_all_data(self):
+        """Menampilkan semua data ringkasan di tabel."""
+        
+        if self.summary_df.empty:
+            empty_df = pd.DataFrame(columns=SUMMARY_COLUMNS)
+            self.show_data_in_table(empty_df)
+            return
+
+        self.search_input.clear()
+        self.show_data_in_table(self.summary_df)
+        self.clear_details()
+
+    def display_details(self, index: QModelIndex):
+        """Menampilkan detail SCRIPT report yang diklik."""
+        
+        model = self.table_view.model()
+        if not model or not index.isValid():
+            return
+
+        row = index.row()
+
+        try:
+            model_df = model.get_data()
+            if model_df.empty or 'NO' not in model_df.columns:
+                return
+
+            # Ambil nilai 'NO' dari baris yang diklik
+            no_report_data = model_df.iloc[row]['NO']
+            
+        except Exception as e:
+              print(f"Error saat mengambil NO dari model: {e}")
+              return
+
+        if str(no_report_data):
+            # Cari baris penuh di DataFrame utama berdasarkan NO
+            full_row_series = self.report_df[self.report_df['NO'].astype(str) == str(no_report_data)]
+            
+            if full_row_series.empty:
+                self.clear_details()
+                return
+                
+            full_row = full_row_series.iloc[0]
+            
+            # --- Tampilkan SCRIPT ---
+            script_value = str(full_row.get('SCRIPT', 'SCRIPT tidak tersedia.')).strip()
+            
+            if script_value.lower() == 'nan' or script_value == '':
+                 self.script_text_edit.setText(f"Data SCRIPT untuk NO {no_report_data} tidak tersedia.")
+            else:
+                 self.script_text_edit.setText(script_value)
+                 self.script_text_edit.setStyleSheet("color: black; font-style: normal; background-color: white; border: 1px solid #ccc;")
+
+            # Aktifkan tombol Salin
+            if self.copy_button:
+                self.copy_button.setDisabled(False)
+        else:
+            self.clear_details()
+
+# --- Main Execution ---
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = ReportSearchApp()
+    window.show()
+    sys.exit(app.exec_())
